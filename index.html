@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Catawiki ≤ 5 €</title>
+<style>
+  :root{--bg:#fafafa;--fg:#1a1a1a;--card:#fff;--bd:#ddd;--ac:#d4380d}
+  @media (prefers-color-scheme:dark){:root{--bg:#161616;--fg:#eee;--card:#222;--bd:#383838;--ac:#ff7a45}}
+  *{box-sizing:border-box} body{margin:0;font:15px system-ui,sans-serif;background:var(--bg);color:var(--fg);padding:12px}
+  h1{font-size:18px;margin:0 0 10px} .row{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;align-items:center}
+  input,button{font:inherit;padding:7px 9px;border:1px solid var(--bd);border-radius:8px;background:var(--card);color:var(--fg)}
+  input{flex:1;min-width:130px} button{cursor:pointer} button.p{background:var(--ac);border-color:var(--ac);color:#fff}
+  .chip{padding:4px 10px;border-radius:99px;font-size:13px} .chip.on{background:var(--ac);color:#fff;border-color:var(--ac)}
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px;margin-top:10px}
+  .card{background:var(--card);border:1px solid var(--bd);border-radius:10px;overflow:hidden;display:flex;flex-direction:column}
+  .card img{width:100%;aspect-ratio:1;object-fit:cover;cursor:zoom-in;background:#8883}
+  .card div{padding:8px;display:flex;flex-direction:column;gap:4px;flex:1}
+  .t{font-size:13px;line-height:1.3;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+  .pr{font-weight:700;color:var(--ac)} .new{font-size:11px;background:var(--ac);color:#fff;border-radius:4px;padding:1px 5px;align-self:flex-start}
+  a.go{margin-top:auto;text-align:center;text-decoration:none;padding:6px;border-radius:8px;background:var(--ac);color:#fff;font-size:13px}
+  #lb{position:fixed;inset:0;background:#000d;display:none;align-items:center;justify-content:center;flex-direction:column;gap:8px;z-index:9}
+  #lb img{max-width:94vw;max-height:80vh} #st{font-size:13px;opacity:.7;margin:4px 0}
+</style>
+</head>
+<body>
+<h1>Catawiki — aukcje do <span id="mx">5</span> €</h1>
+
+<div class="row">
+  <input id="q" placeholder="Słowo kluczowe (opcjonalnie)">
+  <input id="max" type="number" step="0.5" value="5" style="max-width:80px;flex:none" title="Maks. cena €">
+</div>
+<div class="row" id="cats"></div>
+<div class="row">
+  <input id="newcat" placeholder="Wklej URL kategorii z catawiki.com (np. .../en/c/333-watches)">
+  <button id="addcat">+ Dodaj</button>
+</div>
+<div class="row">
+  <button class="p" id="go">Szukaj teraz</button>
+  <button id="auto">Auto-odświeżanie: OFF</button>
+  <button id="clr">Wyczyść „widziane”</button>
+</div>
+<div id="st"></div>
+<div class="grid" id="grid"></div>
+
+<div id="lb"><img id="lbi"><div class="row"><button id="prev">‹</button><button id="next">›</button><button id="x">Zamknij</button></div></div>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const LS = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
+const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
+
+// Jedyna zweryfikowana kategoria; resztę dodajesz sam wklejając URL kategorii.
+let cats = LS('cats', [{ name: 'watches', path: 'c/333-watches', on: true }]);
+let seen = new Set(LS('seen', []));
+let timer = null, first = true, lots = [], gi = 0, gl = [];
+
+function renderCats() {
+  $('#cats').innerHTML = '';
+  const all = document.createElement('button');
+  all.className = 'chip' + (cats.some((c) => c.on) ? '' : ' on'); all.textContent = 'Wszystkie (tylko słowo)';
+  all.onclick = () => { cats.forEach((c) => (c.on = false)); save('cats', cats); renderCats(); };
+  $('#cats').append(all);
+  cats.forEach((c, i) => {
+    const b = document.createElement('button');
+    b.className = 'chip' + (c.on ? ' on' : ''); b.textContent = c.name + ' ✕';
+    b.onclick = (e) => {
+      if (e.offsetX > b.offsetWidth - 22) cats.splice(i, 1); else c.on = !c.on;
+      save('cats', cats); renderCats();
+    };
+    $('#cats').append(b);
+  });
+}
+
+$('#addcat').onclick = () => {
+  const v = $('#newcat').value.trim(); if (!v) return;
+  const path = v.replace(/^https?:\/\/[^/]+/, '').replace(/^\/+(en|nl|de|fr|es|it)\//, '').replace(/^\/+/, '');
+  cats.push({ name: path.split('/').pop().split('?')[0].replace(/^\d+-/, '') || path, path, on: true });
+  save('cats', cats); $('#newcat').value = ''; renderCats();
+};
+
+async function fetchOne(cat) {
+  const p = new URLSearchParams({ q: $('#q').value, cat: cat || '', max: $('#max').value || 5 });
+  const r = await fetch('/api/lots?' + p); const j = await r.json();
+  if (j.error) throw new Error(j.error);
+  return j.lots;
+}
+
+async function search() {
+  $('#mx').textContent = $('#max').value || 5;
+  $('#st').textContent = 'Szukam…';
+  const active = cats.filter((c) => c.on);
+  try {
+    const res = await Promise.all((active.length ? active.map((c) => c.path) : ['']).map(fetchOne));
+    const map = new Map(); res.flat().forEach((l) => map.set(l.id, l));
+    lots = [...map.values()];
+    const fresh = lots.filter((l) => !seen.has(l.id));
+    if (!first && fresh.length && 'Notification' in window && Notification.permission === 'granted')
+      new Notification(`Catawiki: ${fresh.length} nowych aukcji ≤ ${$('#max').value} €`, { body: fresh[0].title, icon: fresh[0].images[0] });
+    render(new Set(fresh.map((l) => l.id)));
+    lots.forEach((l) => seen.add(l.id)); save('seen', [...seen].slice(-3000));
+    first = false;
+    $('#st').textContent = `${lots.length} aukcji · ${fresh.length} nowych · ${new Date().toLocaleTimeString()}`;
+  } catch (e) { $('#st').textContent = 'Błąd: ' + e.message; }
+}
+
+function render(newIds) {
+  const g = $('#grid'); g.innerHTML = '';
+  lots.sort((a, b) => newIds.has(b.id) - newIds.has(a.id)).forEach((l) => {
+    const c = document.createElement('div'); c.className = 'card';
+    const img = document.createElement('img'); img.loading = 'lazy'; img.src = l.images[0] || '';
+    img.onclick = () => openLb(l.images, 0); c.append(img);
+    const d = document.createElement('div');
+    d.innerHTML = (newIds.has(l.id) ? '<span class="new">NOWE</span>' : '') +
+      `<span class="t"></span><span class="pr">${l.price != null ? l.price.toFixed(2) + ' €' : 'cena ?'}</span>` +
+      `<a class="go" target="_blank" rel="noopener" href="${l.url}">Otwórz aukcję ↗</a>`;
+    d.querySelector('.t').textContent = l.title; c.append(d); g.append(c);
+  });
+}
+
+function openLb(imgs, i) { gl = imgs; gi = i; if (!gl.length) return; $('#lbi').src = gl[gi]; $('#lb').style.display = 'flex'; }
+$('#prev').onclick = () => openLb(gl, (gi + gl.length - 1) % gl.length);
+$('#next').onclick = () => openLb(gl, (gi + 1) % gl.length);
+$('#x').onclick = () => ($('#lb').style.display = 'none');
+
+$('#go').onclick = search;
+$('#clr').onclick = () => { seen.clear(); save('seen', []); first = true; $('#st').textContent = 'Wyczyszczono.'; };
+$('#auto').onclick = async () => {
+  if (timer) { clearInterval(timer); timer = null; $('#auto').textContent = 'Auto-odświeżanie: OFF'; return; }
+  if ('Notification' in window && Notification.permission === 'default') await Notification.requestPermission();
+  timer = setInterval(search, 60000); $('#auto').textContent = 'Auto-odświeżanie: ON (60 s)'; search();
+};
+renderCats();
+</script>
+</body>
+</html>
